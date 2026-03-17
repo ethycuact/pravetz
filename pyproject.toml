@@ -1,0 +1,45 @@
+[build-system]
+requires = ["setuptools>=68", "wheel"]
+build-backend = "setuptools.backends.legacy:build"
+
+[project]
+name = "pravetz"
+version = "0.1.0"
+description = "MCP server that pre-indexes codebases for efficient AI-tool retrieval"
+requires-python = ">=3.12"
+dependencies = [
+    "fastmcp>=2.0",
+    "httpx",
+    "html2text",
+    "tree-sitter>=0.25",
+    "tree-sitter-python",
+    "tree-sitter-javascript",
+    "tree-sitter-typescript",
+    "tree-sitter-go",
+    "tree-sitter-rust",
+    "tree-sitter-c-sharp",
+    "sentence-transformers",
+    "sqlite-vec",
+    "watchfiles",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pyinstaller>=6.0",
+    "pytest>=8.0",
+]
+
+[project.scripts]
+pravetz-index  = "pravetz_index:main"
+pravetz-server = "server:main"
+
+[tool.setuptools.packages.find]
+where = ["."]
+include = ["data*", "db*", "indexing*"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+
+[tool.setuptools.package-dir]
+"" = "."
