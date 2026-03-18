@@ -21,18 +21,28 @@ def _text_for_embedding(text: str) -> str:
     return text[:MAX_CODE_CHUNK_CHARS]
 
 
+def embed_chunks(chunks: list[Chunk]) -> list[tuple[str, bytes]]:
+    """Compute embeddings for chunks and return (chunk_id, blob) rows.
+
+    Does not touch the DB; used by parallel indexer workers. Caller
+    inserts rows via db.chunk_embeddings_insert(rows).
+    """
+    if not chunks:
+        return []
+    texts = [_text_for_embedding(c.text) for c in chunks]
+    embeddings = encode_many(texts)
+    return [(c.chunk_id, pack_embedding(emb)) for c, emb in zip(chunks, embeddings)]
+
+
 def embed_chunks_and_store(db: IndexDB, chunks: list[Chunk]) -> int:
     """Embed the given code chunks and insert into chunk_embeddings.
 
     Called from the indexer after chunks are written. Returns the number
     of chunks embedded.
     """
-    if not chunks:
-        return 0
-    texts = [_text_for_embedding(c.text) for c in chunks]
-    embeddings = encode_many(texts)
-    rows = [(c.chunk_id, pack_embedding(emb)) for c, emb in zip(chunks, embeddings)]
-    db.chunk_embeddings_insert(rows)
+    rows = embed_chunks(chunks)
+    if rows:
+        db.chunk_embeddings_insert(rows)
     return len(rows)
 
 

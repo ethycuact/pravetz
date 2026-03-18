@@ -3,11 +3,13 @@ Shared indexing orchestration.
 Used by both the CLI (main.py) and the MCP server's index_repo tool.
 """
 
+import os
+from concurrent.futures import ProcessPoolExecutor, as_completed
 from dataclasses import dataclass
 from pathlib import Path
 
-from data.code_semantic_search import embed_chunks_and_store
-from data.records import CallRef, Chunk
+from data.code_semantic_search import embed_chunks, embed_chunks_and_store
+from data.records import CallRef, Chunk, FileRecord, Symbol
 from db.index_db import IndexDB
 from indexing.codebase_indexer import CodebaseScanner
 from indexing.utils import sha256_text
@@ -39,13 +41,30 @@ class IndexResult:
         return "\n".join(lines)
 
 
+def _process_one_file(args: tuple[FileRecord, str]) -> tuple[FileRecord, list[Chunk], list[Symbol], list[CallRef], list[tuple[str, bytes]]]:
+    """Worker: parse one file and return artifacts for DB (no DB access). Runs in a subprocess."""
+    fr, repo_path = args
+    scanner = CodebaseScanner(Path(repo_path))
+    text = scanner.safe_read_text(Path(fr.abs_path))
+    chunks, symbols = scanner.chunk_file(fr.path, text)
+    raw_calls = scanner.extract_calls(fr.path, text)
+    call_refs = _link_calls(fr.path, raw_calls, chunks)
+    embedding_rows = embed_chunks(chunks)
+    return (fr, chunks, symbols, call_refs, embedding_rows)
+
+
 def run_index(
     repo_path: str | Path,
     db: IndexDB,
     db_path: str = "",
     force_paths: set[str] | None = None,
+    max_workers: int | None = None,
+    verbose: bool = False,
 ) -> IndexResult:
     """Scan repo_path and update db with any new or changed files.
+
+    Uses a process pool to parse and embed files in parallel; DB writes
+    are done in the main process.
 
     Args:
         repo_path:   Absolute path to the repository root.
@@ -53,6 +72,8 @@ def run_index(
         db_path:     Display string for the DB path (shown in the result summary).
         force_paths: Optional set of repo-relative paths to re-index unconditionally,
                      regardless of whether their content hash has changed.
+        max_workers: Process pool size (default: cpu count).
+        verbose:     If True, print progress to stdout (for CLI use).
 
     Returns:
         IndexResult with counts of scanned / updated / skipped files.
@@ -60,38 +81,60 @@ def run_index(
     Raises:
         ValueError: if repo_path does not exist or is not a directory.
     """
+    def out(msg: str) -> None:
+        if verbose:
+            print(msg, flush=True)
+
     repo = Path(repo_path).resolve()
     if not repo.exists():
         raise ValueError(f"Path does not exist: {repo_path!r}")
     if not repo.is_dir():
         raise ValueError(f"Path is not a directory: {repo_path!r}")
 
+    out(f"Repository: {repo}")
+    out(f"Database:   {db_path or '(in-memory)'}")
+    out("Scanning for indexable files...")
+
     scanner = CodebaseScanner(repo)
+    repo_str = str(repo)
     scanned = 0
-    updated = 0
     all_paths: set[str] = set()
+    work_items: list[tuple[FileRecord, str]] = []
 
     for fr in scanner.scan_repo():
         scanned += 1
         all_paths.add(fr.path)
-
         forced = force_paths is not None and fr.path in force_paths
         if not forced and db.file_hash(fr.path) == fr.sha256:
-            continue  # unchanged — skip
+            continue
+        work_items.append((fr, repo_str))
 
-        text = scanner.safe_read_text(Path(fr.abs_path))
-        chunks, symbols = scanner.chunk_file(fr.path, text)
-        raw_calls = scanner.extract_calls(fr.path, text)
+    to_update = len(work_items)
+    skipped = scanned - to_update
+    out(f"Scanned {scanned} file(s) — {to_update} to update, {skipped} unchanged (skipped)")
 
-        db.upsert_file(fr)
-        db.replace_file_artifacts(fr.path, chunks, symbols)
-        db.rebuild_lex_for_chunks(chunks)
-        embed_chunks_and_store(db, chunks)
-        db.replace_file_usages(fr.path, _link_calls(fr.path, raw_calls, chunks))
-        updated += 1
+    workers = max_workers if max_workers is not None else (os.cpu_count() or 4)
+    updated = 0
+    if work_items:
+        out(f"Using {workers} worker process(es).")
+        with ProcessPoolExecutor(max_workers=workers) as executor:
+            futures = {executor.submit(_process_one_file, item): item for item in work_items}
+            for future in as_completed(futures):
+                fr, chunks, symbols, call_refs, embedding_rows = future.result()
+                db.upsert_file(fr)
+                db.replace_file_artifacts(fr.path, chunks, symbols)
+                db.rebuild_lex_for_chunks(chunks)
+                if embedding_rows:
+                    db.chunk_embeddings_insert(embedding_rows)
+                db.replace_file_usages(fr.path, call_refs)
+                updated += 1
+                out(f"  [{updated}/{to_update}] {fr.path}")
 
     purged = db.purge_orphaned_files(all_paths)
+    if purged and verbose:
+        out(f"Purged {purged} file(s) no longer on disk.")
     db.commit()
+    out("Done.")
     return IndexResult(repo=repo, db_path=db_path, scanned=scanned, updated=updated, purged=purged)
 
 
