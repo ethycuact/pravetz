@@ -44,6 +44,8 @@ DEFAULT_IGNORE_GLOBS: tuple[str, ...] = (
     "*.sqlite", "*.sqlite-shm", "*.sqlite-wal", "*.db",
     # .NET / Visual Studio
     "*.user", "*.suo", "*.cache", "*.log", "*.tmp",
+    # C# generated / designer (WinForms, migrations, etc.)
+    "*.Designer.cs", "*.designer.cs",
 )
 
 
