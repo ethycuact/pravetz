@@ -25,12 +25,16 @@ DEFAULT_IGNORE_DIRS: frozenset[str] = frozenset({
     ".venv", "venv", ".env",
     "node_modules", ".next", ".nuxt",
     "dist", "build", "out", "target",   # build outputs
+    # .NET
+    "bin", "obj", ".vs", "packages", ".dotnet", "artifacts",
+    "x64", "x86", "Debug", "Release", "bld",  # common under bin/obj or at root
     ".idea", ".vscode",
 })
 
 DEFAULT_IGNORE_GLOBS: tuple[str, ...] = (
     # compiled / binary artifacts
     "*.pyc", "*.pyo", "*.pyd", "*.so", "*.dll", "*.dylib", "*.exe",
+    "*.pdb", "*.nupkg", "*.snupkg",  # .NET debug symbols / packages
     # media / archives
     "*.png", "*.jpg", "*.jpeg", "*.gif", "*.svg", "*.ico",
     "*.pdf", "*.zip", "*.tar", "*.gz", "*.bz2", "*.7z",
@@ -38,6 +42,8 @@ DEFAULT_IGNORE_GLOBS: tuple[str, ...] = (
     "*.lock", "*.min.js", "*.min.css",
     # DB / binary data
     "*.sqlite", "*.sqlite-shm", "*.sqlite-wal", "*.db",
+    # .NET / Visual Studio
+    "*.user", "*.suo", "*.cache", "*.log", "*.tmp",
 )
 
 
