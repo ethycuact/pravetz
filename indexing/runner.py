@@ -14,6 +14,9 @@ from db.index_db import IndexDB
 from indexing.codebase_indexer import CodebaseScanner
 from indexing.utils import sha256_text
 
+# Min chunks per embedding batch (batch inference is faster; main process only)
+EMBED_BATCH_CHUNKS = 64
+
 
 @dataclass
 class IndexResult:
@@ -41,16 +44,17 @@ class IndexResult:
         return "\n".join(lines)
 
 
-def _process_one_file(args: tuple[FileRecord, str]) -> tuple[FileRecord, list[Chunk], list[Symbol], list[CallRef], list[tuple[str, bytes]]]:
-    """Worker: parse one file and return artifacts for DB (no DB access). Runs in a subprocess."""
+def _process_one_file(args: tuple[FileRecord, str]) -> tuple[FileRecord, list[Chunk], list[Symbol], list[CallRef]]:
+    """Worker: parse one file and return artifacts for DB (no DB access, no embedding).
+    Runs in a subprocess. Embedding is done in the main process so the model is
+    loaded only once instead of once per worker."""
     fr, repo_path = args
     scanner = CodebaseScanner(Path(repo_path))
     text = scanner.safe_read_text(Path(fr.abs_path))
     chunks, symbols = scanner.chunk_file(fr.path, text)
     raw_calls = scanner.extract_calls(fr.path, text)
     call_refs = _link_calls(fr.path, raw_calls, chunks)
-    embedding_rows = embed_chunks(chunks)
-    return (fr, chunks, symbols, call_refs, embedding_rows)
+    return (fr, chunks, symbols, call_refs)
 
 
 def run_index(
@@ -116,19 +120,43 @@ def run_index(
     workers = max_workers if max_workers is not None else (os.cpu_count() or 4)
     updated = 0
     if work_items:
-        out(f"Using {workers} worker process(es).")
-        with ProcessPoolExecutor(max_workers=workers) as executor:
-            futures = {executor.submit(_process_one_file, item): item for item in work_items}
-            for future in as_completed(futures):
-                fr, chunks, symbols, call_refs, embedding_rows = future.result()
+        out(f"Using {workers} worker process(es), embedding in batches of {EMBED_BATCH_CHUNKS}+ chunks.")
+        batch: list[tuple[FileRecord, list[Chunk], list[Symbol], list[CallRef]]] = []
+        batch_chunk_count = 0
+
+        def flush_batch() -> None:
+            nonlocal updated
+            if not batch:
+                return
+            all_chunks: list[Chunk] = []
+            for _, chunks, _, _ in batch:
+                all_chunks.extend(chunks)
+            embedding_rows = embed_chunks(all_chunks)
+            offset = 0
+            for fr, chunks, symbols, call_refs in batch:
+                n = len(chunks)
+                rows = embedding_rows[offset : offset + n]
+                offset += n
                 db.upsert_file(fr)
                 db.replace_file_artifacts(fr.path, chunks, symbols)
                 db.rebuild_lex_for_chunks(chunks)
-                if embedding_rows:
-                    db.chunk_embeddings_insert(embedding_rows)
+                if rows:
+                    db.chunk_embeddings_insert(rows)
                 db.replace_file_usages(fr.path, call_refs)
                 updated += 1
                 out(f"  [{updated}/{to_update}] {fr.path}")
+            batch.clear()
+
+        with ProcessPoolExecutor(max_workers=workers) as executor:
+            futures = {executor.submit(_process_one_file, item): item for item in work_items}
+            for future in as_completed(futures):
+                fr, chunks, symbols, call_refs = future.result()
+                batch.append((fr, chunks, symbols, call_refs))
+                batch_chunk_count += len(chunks)
+                if batch_chunk_count >= EMBED_BATCH_CHUNKS:
+                    flush_batch()
+                    batch_chunk_count = 0
+        flush_batch()
 
     purged = db.purge_orphaned_files(all_paths)
     if purged and verbose:

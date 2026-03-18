@@ -5,8 +5,13 @@ Model: all-MiniLM-L6-v2 (384 dimensions). Loaded lazily on first encode.
 BLOBs are packed float32 (struct.pack) for storage in SQLite.
 """
 
+import os
 import struct
 from typing import List
+
+# Quiet HF Hub unless user set verbosity (avoids "unauthenticated requests" etc. for public models)
+if "HF_HUB_VERBOSITY" not in os.environ:
+    os.environ["HF_HUB_VERBOSITY"] = "error"
 
 # Lazy singleton
 _model = None
